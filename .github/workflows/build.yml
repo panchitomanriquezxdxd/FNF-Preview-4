@@ -21,7 +21,6 @@ env:
   HAXE_VERSION: "4.3.7"
   NDK_VERSION: "29.0.13113456"
   HAXELIB_DIR: ${{ github.workspace }}/.haxelib
-  HXCPP_COMPILE_CACHE: ${{ runner.temp }}/hxcpp_cache
 
 jobs:
   build:
@@ -90,21 +89,28 @@ jobs:
         with:
           haxe-version: ${{ env.HAXE_VERSION }}
 
-      - name: Configure haxelib repository
+      - name: Setup haxelib and hmm
         run: |
           set -euo pipefail
-          # hmm crea un repo local en ./.haxelib y luego instala las dependencias ahi.
-          rm -rf "$HAXELIB_DIR"
-          mkdir -p "$HAXELIB_DIR"
-          haxelib setup "$HAXELIB_DIR"
-          haxelib config
 
-      - name: Install Haxe dependencies from hmm.json
-        run: |
-          set -euo pipefail
+          # Mismo patrón que el CI oficial: haxelib 4.1.0 + parches de FunkinCrew.
+          haxelib --global install haxelib 4.1.0
+          haxelib --global set haxelib 4.1.0
+          haxelib --global remove haxelib git || true
+          haxelib --global remove hmm || true
+          haxelib --global git haxelib https://github.com/FunkinCrew/haxelib.git funkin-patches --skip-dependencies
           haxelib --global git hmm https://github.com/FunkinCrew/hmm.git funkin-patches
+
+          # Repo local para hmm: todas las librerias de hmm.json quedan en $HAXELIB_DIR.
+          rm -rf "$HAXELIB_DIR"
+          haxelib --never newrepo
           haxelib --global run hmm install -q
+          haxelib fixrepo --global || true
+          haxelib fixrepo || true
+
+          haxelib version
           haxelib --global list
+          haxelib list
 
       - name: Setup HXCPP dev commit
         run: |
