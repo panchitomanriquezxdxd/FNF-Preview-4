@@ -1,0 +1,303 @@
+name: Build (Windows + Android)
+
+# Compila el juego en GitHub Actions.
+# Descarga los repositorios oficiales de assets/arte indicados en .gitmodules:
+#   https://github.com/FunkinCrew/funkin.assets -> assets/
+#   https://github.com/FunkinCrew/funkin.art    -> art/
+# Android genera un APK universal con arm64-v8a y armeabi-v7a.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      build-defines:
+        description: "Defines extra de Haxe para el build"
+        required: false
+        type: string
+        default: "-DGITHUB_BUILD"
+
+permissions:
+  contents: read
+
+env:
+  HAXE_VERSION: "4.3.7"
+  NEKO_VERSION: "2.4.1"
+  NDK_VERSION: "29.0.13113456"
+  HAXELIB_DIR: ${{ github.workspace }}/.haxelib
+  HXCPP_COMPILE_CACHE: ${{ github.workspace }}/.hxcpp-cache
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows
+            os: windows-latest
+          - target: android
+            os: ubuntu-latest
+    env:
+      BUILD_DEFINES: ${{ github.event.inputs.build-defines || '-DGITHUB_BUILD' }}
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+          persist-credentials: false
+
+      - name: Resolve Android build defines
+        run: |
+          set -euo pipefail
+          set -f
+
+          # El APK debe incluir ARM64 y ARMv7 aunque el input del workflow pida lo contrario.
+          filtered=""
+          for define in $BUILD_DEFINES; do
+            case "$define" in
+              -DEXCLUDE_ARMV7|-DEXCLUDE_ARMV7=*) ;;
+              *) filtered="$filtered $define" ;;
+            esac
+          done
+          printf 'ANDROID_BUILD_DEFINES=%s -DNO_EXCLUDE_ARMV7\n' "${filtered# }" >> "$GITHUB_ENV"
+
+      - name: Clone official assets and art
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+          if git config -f .gitmodules --get-regexp '^submodule\.' >/dev/null 2>&1; then
+            # Forzar URLs públicas por si el fork cambió la capitalización del repositorio.
+            git config submodule.assets.url https://github.com/FunkinCrew/funkin.assets.git
+            git config submodule.art.url https://github.com/FunkinCrew/funkin.art.git
+            git submodule sync --recursive
+
+            if ! git submodule update --init --recursive; then
+              echo "No se pudieron actualizar los submódulos; clonando las URLs públicas."
+              rm -rf assets art
+              git clone https://github.com/FunkinCrew/funkin.assets.git assets
+              git clone https://github.com/FunkinCrew/funkin.art.git art
+            fi
+          else
+            # Fallback para repositorios subidos sin metadatos de submódulos.
+            if [ -z "$(ls -A assets 2>/dev/null || true)" ]; then
+              git clone https://github.com/FunkinCrew/funkin.assets.git assets
+            fi
+            if [ -z "$(ls -A art 2>/dev/null || true)" ]; then
+              git clone https://github.com/FunkinCrew/funkin.art.git art
+            fi
+          fi
+
+          test -d assets
+          test -d art
+          test -f art/readme.txt
+          git submodule status --recursive || true
+
+      - name: Install Haxe and Neko (Linux)
+        if: matrix.target == 'android'
+        run: |
+          set -euo pipefail
+          HAXE_ROOT="$RUNNER_TEMP/haxe-download"
+          NEKO_ROOT="$RUNNER_TEMP/neko-download"
+          mkdir -p "$HAXE_ROOT" "$NEKO_ROOT"
+
+          curl -fL "https://github.com/HaxeFoundation/haxe/releases/download/${HAXE_VERSION}/haxe-${HAXE_VERSION}-linux64.tar.gz" | tar -xz -C "$HAXE_ROOT"
+          curl -fL "https://github.com/HaxeFoundation/neko/releases/download/v2-4-1/neko-${NEKO_VERSION}-linux64.tar.gz" | tar -xz -C "$NEKO_ROOT"
+
+          HAXEPATH="$(find "$HAXE_ROOT" -maxdepth 2 -type f -name haxe -printf '%h\n' | head -n 1)"
+          NEKOPATH="$(find "$NEKO_ROOT" -maxdepth 2 -type f -name neko -printf '%h\n' | head -n 1)"
+
+          echo "HAXEPATH=$HAXEPATH" >> "$GITHUB_ENV"
+          echo "HAXE_STD_PATH=$HAXEPATH/std" >> "$GITHUB_ENV"
+          echo "NEKOPATH=$NEKOPATH" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$NEKOPATH${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+          echo "$HAXEPATH" >> "$GITHUB_PATH"
+          echo "$NEKOPATH" >> "$GITHUB_PATH"
+
+          haxe -version
+
+      - name: Install Haxe and Neko (Windows)
+        if: matrix.target == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $haxeUrl = "https://github.com/HaxeFoundation/haxe/releases/download/{0}/haxe-{0}-win64.zip" -f $env:HAXE_VERSION
+          $nekoUrl = "https://github.com/HaxeFoundation/neko/releases/download/v2-4-1/neko-{0}-win64.zip" -f $env:NEKO_VERSION
+          $haxeZip = Join-Path $env:RUNNER_TEMP "haxe.zip"
+          $nekoZip = Join-Path $env:RUNNER_TEMP "neko.zip"
+          $haxeExtract = Join-Path $env:RUNNER_TEMP "haxe-extract"
+          $nekoExtract = Join-Path $env:RUNNER_TEMP "neko-extract"
+
+          Invoke-WebRequest -Uri $haxeUrl -OutFile $haxeZip
+          Invoke-WebRequest -Uri $nekoUrl -OutFile $nekoZip
+          Expand-Archive -Path $haxeZip -DestinationPath $haxeExtract -Force
+          Expand-Archive -Path $nekoZip -DestinationPath $nekoExtract -Force
+
+          function Find-ToolRoot([string]$root, [string]$exe) {
+            if (Test-Path (Join-Path $root $exe)) { return $root }
+            $child = Get-ChildItem -Directory $root |
+              Where-Object { Test-Path (Join-Path $_.FullName $exe) } |
+              Select-Object -First 1
+            if ($null -eq $child) { throw "No se encontró $exe dentro de $root" }
+            return $child.FullName
+          }
+
+          $haxePath = Find-ToolRoot $haxeExtract "haxe.exe"
+          $nekoPath = Find-ToolRoot $nekoExtract "neko.exe"
+
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "HAXEPATH=$haxePath`n")
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "HAXE_STD_PATH=$haxePath\std`n")
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "NEKOPATH=$nekoPath`n")
+          [IO.File]::AppendAllText($env:GITHUB_PATH, "$haxePath`n")
+          [IO.File]::AppendAllText($env:GITHUB_PATH, "$nekoPath`n")
+
+      - name: Install Linux build dependencies
+        if: matrix.target == 'android'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential gcc-multilib g++-multilib \
+            libffi-dev libdbus-1-dev libudev-dev libgbm-dev \
+            libx11-dev libxi-dev libxext-dev libxinerama-dev libxrandr-dev libxcursor-dev libxss-dev \
+            libgl-dev libgl1-mesa-dev libglu1-mesa-dev libdrm-dev \
+            libasound2-dev libpulse-dev \
+            libvlc-dev libvlccore-dev
+          sudo ln -sf /usr/lib/x86_64-linux-gnu/libffi.so.8 /usr/lib/x86_64-linux-gnu/libffi.so.6 || true
+
+      - name: Setup MSVC (x64)
+        if: matrix.target == 'windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Setup Java 17
+        if: matrix.target == 'android'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK
+        if: matrix.target == 'android'
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        if: matrix.target == 'android'
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses > /dev/null
+          sdkmanager --install \
+            "build-tools;35.0.0" \
+            "ndk;${NDK_VERSION}" \
+            "platforms;android-29" \
+            "platforms;android-35"
+
+      - name: Cache haxelib dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.HAXELIB_DIR }}
+            ${{ env.HXCPP_COMPILE_CACHE }}
+          key: haxe-${{ matrix.target }}-${{ hashFiles('hmm.json', '.github/workflows/build.yml') }}
+          restore-keys: |
+            haxe-${{ matrix.target }}-
+
+      - name: Install Haxe dependencies from hmm.json
+        run: |
+          set -euo pipefail
+          haxelib setup "$HAXELIB_DIR"
+          haxelib --global git hmm https://github.com/FunkinCrew/hmm.git
+          haxelib --global run hmm install -q
+          haxelib --global fixrepo
+          haxelib --global list
+
+          if [ -d "$HAXELIB_DIR/hxcpp/git/tools/hxcpp" ]; then
+            (cd "$HAXELIB_DIR/hxcpp/git/tools/hxcpp" && haxe compile.hxml)
+          fi
+
+      - name: Configure Lime for Android
+        if: matrix.target == 'android'
+        run: |
+          set -euo pipefail
+          haxelib run lime config ANDROID_SDK "$ANDROID_HOME"
+          haxelib run lime config ANDROID_NDK_ROOT "$ANDROID_HOME/ndk/$NDK_VERSION"
+          haxelib run lime config JAVA_HOME "$JAVA_HOME"
+          haxelib run lime config ANDROID_SETUP true
+          haxelib run lime config
+
+      - name: Rebuild native libraries (Windows)
+        if: matrix.target == 'windows'
+        run: |
+          set -euo pipefail
+          haxelib run lime rebuild hxcpp
+          haxelib run lime rebuild windows -64
+
+      - name: Rebuild native libraries (Android)
+        if: matrix.target == 'android'
+        run: |
+          set -euo pipefail
+          haxelib run lime rebuild hxcpp
+          haxelib run lime rebuild android $ANDROID_BUILD_DEFINES
+
+      - name: Build game (Windows)
+        if: matrix.target == 'windows'
+        run: |
+          set -euo pipefail
+          haxelib run lime build windows -release -v $BUILD_DEFINES
+        timeout-minutes: 180
+
+      - name: Build game (Android universal APK)
+        if: matrix.target == 'android'
+        run: |
+          set -euo pipefail
+          haxelib run lime build android -release -v $ANDROID_BUILD_DEFINES
+        timeout-minutes: 180
+
+      - name: Verify Android universal APK
+        if: matrix.target == 'android'
+        run: |
+          set -euo pipefail
+
+          jni_dir="export/release/android/bin/app/src/main/jniLibs"
+          for abi in arm64-v8a armeabi-v7a; do
+            if [ -z "$(find "$jni_dir/$abi" -maxdepth 1 -type f -name '*.so' -print -quit)" ]; then
+              echo "Faltan librerías nativas para $abi"
+              exit 1
+            fi
+          done
+
+          mapfile -t apks < <(find export/release/android/bin/app/build/outputs/apk -type f -name '*.apk' ! -name '*-unsigned.apk' | sort)
+          if [ "${#apks[@]}" -ne 1 ]; then
+            echo "Se esperaba 1 APK, se encontraron ${#apks[@]}:"
+            printf '%s\n' "${apks[@]}"
+            exit 1
+          fi
+
+          apk_contents="$(unzip -l "${apks[0]}")"
+          for abi in arm64-v8a armeabi-v7a; do
+            case "$apk_contents" in
+              *"lib/$abi/libApplicationMain.so"*) ;;
+              *)
+                echo "${apks[0]} no contiene lib/$abi/libApplicationMain.so"
+                exit 1
+                ;;
+            esac
+          done
+
+          echo "APK universal verificado: ${apks[0]}"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-${{ matrix.target }}
+          path: export/release/${{ matrix.target }}/bin/
+          if-no-files-found: warn
