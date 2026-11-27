@@ -1,10 +1,7 @@
 name: Build (Windows + Android)
 
-# Compila el juego en GitHub Actions.
-# Descarga los repositorios oficiales de assets/arte indicados en .gitmodules:
-#   https://github.com/FunkinCrew/funkin.assets -> assets/
-#   https://github.com/FunkinCrew/funkin.art    -> art/
-# Android genera un APK universal con arm64-v8a y armeabi-v7a.
+# CI para este fork: compila Windows y un APK Android universal (ARM64 + ARMv7).
+# assets/ y art/ se clonan de los repositorios públicos indicados en .gitmodules.
 
 on:
   push:
@@ -22,10 +19,9 @@ permissions:
 
 env:
   HAXE_VERSION: "4.3.7"
-  NEKO_VERSION: "2.4.1"
   NDK_VERSION: "29.0.13113456"
   HAXELIB_DIR: ${{ github.workspace }}/.haxelib
-  HXCPP_COMPILE_CACHE: ${{ github.workspace }}/.hxcpp-cache
+  HXCPP_COMPILE_CACHE: ${{ runner.temp }}/hxcpp_cache
 
 jobs:
   build:
@@ -73,22 +69,12 @@ jobs:
           set -euo pipefail
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
-          if git config -f .gitmodules --get-regexp '^submodule\.' >/dev/null 2>&1; then
-            # Forzar URLs públicas por si el fork cambió la capitalización del repositorio.
-            git config submodule.assets.url https://github.com/FunkinCrew/funkin.assets.git
-            git config submodule.art.url https://github.com/FunkinCrew/funkin.art.git
-            git submodule sync --recursive
-            git submodule update --init --recursive || true
-          fi
-
-          # Los directorios vacíos no se versionan: si no hay gitlinks reales,
-          # actions/checkout no crea assets/ ni art/ y hay que clonarlos explicitamente.
+          # actions/checkout no crea los directorios vacíos que hay en el repo.
           if [ ! -d assets ] || [ -z "$(ls -A assets 2>/dev/null || true)" ]; then
             echo "Clonando Funkin.assets..."
             rm -rf assets
             git clone https://github.com/FunkinCrew/funkin.assets.git assets
           fi
-
           if [ ! -d art ] || [ -z "$(ls -A art 2>/dev/null || true)" ]; then
             echo "Clonando Funkin.art..."
             rm -rf art
@@ -98,86 +84,33 @@ jobs:
           test -d assets
           test -d art
           test -f art/readme.txt
-          git submodule status --recursive || true
 
-      - name: Install Haxe and Neko (Linux)
-        if: matrix.target == 'android'
-        run: |
-          set -euo pipefail
-          HAXE_ROOT="$RUNNER_TEMP/haxe-download"
-          NEKO_ROOT="$RUNNER_TEMP/neko-download"
-          mkdir -p "$HAXE_ROOT" "$NEKO_ROOT"
-
-          curl -fL "https://github.com/HaxeFoundation/haxe/releases/download/${HAXE_VERSION}/haxe-${HAXE_VERSION}-linux64.tar.gz" | tar -xz -C "$HAXE_ROOT"
-          curl -fL "https://github.com/HaxeFoundation/neko/releases/download/v2-4-1/neko-${NEKO_VERSION}-linux64.tar.gz" | tar -xz -C "$NEKO_ROOT"
-
-          HAXEPATH="$(find "$HAXE_ROOT" -maxdepth 2 -type f -name haxe -printf '%h\n' | head -n 1)"
-          NEKOPATH="$(find "$NEKO_ROOT" -maxdepth 2 -type f -name neko -printf '%h\n' | head -n 1)"
-
-          echo "HAXEPATH=$HAXEPATH" >> "$GITHUB_ENV"
-          echo "HAXE_STD_PATH=$HAXEPATH/std" >> "$GITHUB_ENV"
-          echo "NEKOPATH=$NEKOPATH" >> "$GITHUB_ENV"
-          echo "LD_LIBRARY_PATH=$NEKOPATH${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
-          echo "$HAXEPATH" >> "$GITHUB_PATH"
-          echo "$NEKOPATH" >> "$GITHUB_PATH"
-
-          haxe -version
-
-      - name: Install Haxe and Neko (Windows)
-        if: matrix.target == 'windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-
-          $haxeUrl = "https://github.com/HaxeFoundation/haxe/releases/download/{0}/haxe-{0}-win64.zip" -f $env:HAXE_VERSION
-          $nekoUrl = "https://github.com/HaxeFoundation/neko/releases/download/v2-4-1/neko-{0}-win64.zip" -f $env:NEKO_VERSION
-          $haxeZip = Join-Path $env:RUNNER_TEMP "haxe.zip"
-          $nekoZip = Join-Path $env:RUNNER_TEMP "neko.zip"
-          $haxeExtract = Join-Path $env:RUNNER_TEMP "haxe-extract"
-          $nekoExtract = Join-Path $env:RUNNER_TEMP "neko-extract"
-
-          Invoke-WebRequest -Uri $haxeUrl -OutFile $haxeZip
-          Invoke-WebRequest -Uri $nekoUrl -OutFile $nekoZip
-          Expand-Archive -Path $haxeZip -DestinationPath $haxeExtract -Force
-          Expand-Archive -Path $nekoZip -DestinationPath $nekoExtract -Force
-
-          function Find-ToolRoot([string]$root, [string]$exe) {
-            if (Test-Path (Join-Path $root $exe)) { return $root }
-            $child = Get-ChildItem -Directory $root |
-              Where-Object { Test-Path (Join-Path $_.FullName $exe) } |
-              Select-Object -First 1
-            if ($null -eq $child) { throw "No se encontró $exe dentro de $root" }
-            return $child.FullName
-          }
-
-          $haxePath = Find-ToolRoot $haxeExtract "haxe.exe"
-          $nekoPath = Find-ToolRoot $nekoExtract "neko.exe"
-
-          [IO.File]::AppendAllText($env:GITHUB_ENV, "HAXEPATH=$haxePath`n")
-          [IO.File]::AppendAllText($env:GITHUB_ENV, "HAXE_STD_PATH=$haxePath\std`n")
-          [IO.File]::AppendAllText($env:GITHUB_ENV, "NEKOPATH=$nekoPath`n")
-          [IO.File]::AppendAllText($env:GITHUB_PATH, "$haxePath`n")
-          [IO.File]::AppendAllText($env:GITHUB_PATH, "$nekoPath`n")
-
-      - name: Install Linux build dependencies
-        if: matrix.target == 'android'
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential gcc-multilib g++-multilib \
-            libffi-dev libdbus-1-dev libudev-dev libgbm-dev \
-            libx11-dev libxi-dev libxext-dev libxinerama-dev libxrandr-dev libxcursor-dev libxss-dev \
-            libgl-dev libgl1-mesa-dev libglu1-mesa-dev libdrm-dev \
-            libasound2-dev libpulse-dev \
-            libvlc-dev libvlccore-dev
-          sudo ln -sf /usr/lib/x86_64-linux-gnu/libffi.so.8 /usr/lib/x86_64-linux-gnu/libffi.so.6 || true
-
-      - name: Setup MSVC (x64)
-        if: matrix.target == 'windows'
-        uses: ilammy/msvc-dev-cmd@v1
+      - name: Setup Haxe (ci-haxe)
+        uses: funkincrew/ci-haxe@v3.2.7
         with:
-          arch: x64
+          haxe-version: ${{ env.HAXE_VERSION }}
+
+      - name: Configure haxelib repository
+        run: |
+          set -euo pipefail
+          # hmm crea un repo local en ./.haxelib y luego instala las dependencias ahi.
+          rm -rf "$HAXELIB_DIR"
+          mkdir -p "$HAXELIB_DIR"
+          haxelib setup "$HAXELIB_DIR"
+          haxelib config
+
+      - name: Install Haxe dependencies from hmm.json
+        run: |
+          set -euo pipefail
+          haxelib --global git hmm https://github.com/FunkinCrew/hmm.git funkin-patches
+          haxelib --global run hmm install -q
+          haxelib --global list
+
+      - name: Setup HXCPP dev commit
+        run: |
+          set -euo pipefail
+          test -d "$HAXELIB_DIR/hxcpp/git/tools/hxcpp"
+          (cd "$HAXELIB_DIR/hxcpp/git/tools/hxcpp" && haxe compile.hxml)
 
       - name: Setup Java 17
         if: matrix.target == 'android'
@@ -200,29 +133,6 @@ jobs:
             "ndk;${NDK_VERSION}" \
             "platforms;android-29" \
             "platforms;android-35"
-
-      - name: Cache haxelib dependencies
-        uses: actions/cache@v4
-        with:
-          path: |
-            ${{ env.HAXELIB_DIR }}
-            ${{ env.HXCPP_COMPILE_CACHE }}
-          key: haxe-${{ matrix.target }}-${{ hashFiles('hmm.json', '.github/workflows/build.yml') }}
-          restore-keys: |
-            haxe-${{ matrix.target }}-
-
-      - name: Install Haxe dependencies from hmm.json
-        run: |
-          set -euo pipefail
-          haxelib setup "$HAXELIB_DIR"
-          haxelib --global git hmm https://github.com/FunkinCrew/hmm.git
-          haxelib --global run hmm install -q
-          haxelib --global fixrepo
-          haxelib --global list
-
-          if [ -d "$HAXELIB_DIR/hxcpp/git/tools/hxcpp" ]; then
-            (cd "$HAXELIB_DIR/hxcpp/git/tools/hxcpp" && haxe compile.hxml)
-          fi
 
       - name: Configure Lime for Android
         if: matrix.target == 'android'
