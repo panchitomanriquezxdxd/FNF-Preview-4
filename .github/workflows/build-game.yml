@@ -14,7 +14,7 @@ on:
         type: boolean
         description: Save the build artifact to Github Actions (sends to itch otherwise)
         default: false
-  push:
+  # push: desactivado en este fork: usa runners, secretos y repos privados de FunkinCrew.
 
 jobs:
 

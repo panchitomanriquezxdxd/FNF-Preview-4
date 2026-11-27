@@ -78,21 +78,21 @@ jobs:
             git config submodule.assets.url https://github.com/FunkinCrew/funkin.assets.git
             git config submodule.art.url https://github.com/FunkinCrew/funkin.art.git
             git submodule sync --recursive
+            git submodule update --init --recursive || true
+          fi
 
-            if ! git submodule update --init --recursive; then
-              echo "No se pudieron actualizar los submódulos; clonando las URLs públicas."
-              rm -rf assets art
-              git clone https://github.com/FunkinCrew/funkin.assets.git assets
-              git clone https://github.com/FunkinCrew/funkin.art.git art
-            fi
-          else
-            # Fallback para repositorios subidos sin metadatos de submódulos.
-            if [ -z "$(ls -A assets 2>/dev/null || true)" ]; then
-              git clone https://github.com/FunkinCrew/funkin.assets.git assets
-            fi
-            if [ -z "$(ls -A art 2>/dev/null || true)" ]; then
-              git clone https://github.com/FunkinCrew/funkin.art.git art
-            fi
+          # Los directorios vacíos no se versionan: si no hay gitlinks reales,
+          # actions/checkout no crea assets/ ni art/ y hay que clonarlos explicitamente.
+          if [ ! -d assets ] || [ -z "$(ls -A assets 2>/dev/null || true)" ]; then
+            echo "Clonando Funkin.assets..."
+            rm -rf assets
+            git clone https://github.com/FunkinCrew/funkin.assets.git assets
+          fi
+
+          if [ ! -d art ] || [ -z "$(ls -A art 2>/dev/null || true)" ]; then
+            echo "Clonando Funkin.art..."
+            rm -rf art
+            git clone https://github.com/FunkinCrew/funkin.art.git art
           fi
 
           test -d assets
