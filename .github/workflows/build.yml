@@ -5,6 +5,7 @@ name: Build (Windows + Android)
 
 on:
   push:
+    branches: ["**"]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -17,10 +18,14 @@ on:
 permissions:
   contents: read
 
+# Cancela ejecuciones viejas de la misma rama/PR
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   HAXE_VERSION: "4.3.7"
   NDK_VERSION: "29.0.13113456"
-  HAXELIB_DIR: ${{ github.workspace }}/.haxelib
 
 jobs:
   build:
@@ -48,7 +53,14 @@ jobs:
           submodules: false
           persist-credentials: false
 
+      # FIX: github.workspace usa backslashes en Windows y rompe `test -d` en bash.
+      # Se calcula la ruta desde bash (formato POSIX) para todos los pasos siguientes.
+      - name: Set haxelib directory
+        run: echo "HAXELIB_DIR=$PWD/.haxelib" >> "$GITHUB_ENV"
+
+      # FIX: solo hace falta en Android.
       - name: Resolve Android build defines
+        if: matrix.target == 'android'
         run: |
           set -euo pipefail
           set -f
@@ -57,7 +69,7 @@ jobs:
           filtered=""
           for define in $BUILD_DEFINES; do
             case "$define" in
-              -DEXCLUDE_ARMV7|-DEXCLUDE_ARMV7=*) ;;
+              -DEXCLUDE_ARMV7|-DEXCLUDE_ARMV7=*|-DNO_EXCLUDE_ARMV7) ;;
               *) filtered="$filtered $define" ;;
             esac
           done
@@ -69,16 +81,28 @@ jobs:
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
           # actions/checkout no crea los directorios vacíos que hay en el repo.
-          if [ ! -d assets ] || [ -z "$(ls -A assets 2>/dev/null || true)" ]; then
-            echo "Clonando Funkin.assets..."
-            rm -rf assets
-            git clone https://github.com/FunkinCrew/funkin.assets.git assets
-          fi
-          if [ ! -d art ] || [ -z "$(ls -A art 2>/dev/null || true)" ]; then
-            echo "Clonando Funkin.art..."
-            rm -rf art
-            git clone https://github.com/FunkinCrew/funkin.art.git art
-          fi
+          clone_pinned() {
+            local dir="$1" url="$2"
+            if [ -d "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null || true)" ]; then
+              return 0
+            fi
+            echo "Clonando $url..."
+            rm -rf "$dir"
+            git clone "$url" "$dir"
+
+            # FIX: usar el commit fijado por el submódulo (gitlink) en vez de la rama por defecto.
+            local sha
+            sha="$(git ls-tree HEAD "$dir" | awk '$1=="160000"{print $3}')"
+            if [ -n "$sha" ]; then
+              echo "Fijando $dir en $sha"
+              git -C "$dir" checkout --quiet "$sha"
+            else
+              echo "::warning::No hay commit fijado para $dir; se usa la rama por defecto."
+            fi
+          }
+
+          clone_pinned assets https://github.com/FunkinCrew/funkin.assets.git
+          clone_pinned art https://github.com/FunkinCrew/funkin.art.git
 
           test -d assets
           test -d art
@@ -101,7 +125,7 @@ jobs:
           haxelib --global git haxelib https://github.com/FunkinCrew/haxelib.git funkin-patches --skip-dependencies
           haxelib --global git hmm https://github.com/FunkinCrew/hmm.git funkin-patches
 
-          # Repo local para hmm: todas las librerias de hmm.json quedan en $HAXELIB_DIR.
+          # Repo local para hmm: todas las librerías de hmm.json quedan en $HAXELIB_DIR.
           rm -rf "$HAXELIB_DIR"
           haxelib --never newrepo
           haxelib --global run hmm install -q
@@ -132,13 +156,38 @@ jobs:
       - name: Install Android SDK packages
         if: matrix.target == 'android'
         run: |
-          set -euo pipefail
-          yes | sdkmanager --licenses > /dev/null
-          sdkmanager --install \
-            "build-tools;35.0.0" \
-            "ndk;${NDK_VERSION}" \
-            "platforms;android-29" \
-            "platforms;android-35"
+          set -eo pipefail
+
+          sdkmanager_bin="$(command -v sdkmanager || true)"
+          if [ -z "$sdkmanager_bin" ]; then
+            sdkmanager_bin="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "sdkmanager=$sdkmanager_bin"
+          java -version
+
+          # `yes` muere por SIGPIPE (exit 141), por eso se desactiva pipefail aquí.
+          set +o pipefail
+          yes | "$sdkmanager_bin" --sdk_root="$ANDROID_HOME" --licenses > /dev/null || true
+          set -o pipefail
+
+          # Reintentos: las descargas de Google fallan de forma intermitente.
+          ok=0
+          for attempt in 1 2 3; do
+            if "$sdkmanager_bin" --sdk_root="$ANDROID_HOME" --install \
+              "build-tools;35.0.0" \
+              "ndk;${NDK_VERSION}" \
+              "platforms;android-29" \
+              "platforms;android-35"; then
+              ok=1
+              break
+            fi
+            echo "Intento $attempt falló, reintentando..."
+            sleep 15
+          done
+          [ "$ok" = 1 ]
+
+          ls "$ANDROID_HOME/ndk" "$ANDROID_HOME/build-tools"
 
       - name: Configure Lime for Android
         if: matrix.target == 'android'
@@ -161,6 +210,7 @@ jobs:
         if: matrix.target == 'android'
         run: |
           set -euo pipefail
+          set -f # evita que los defines sin comillas se expandan como globs
           haxelib run lime rebuild hxcpp
           haxelib run lime rebuild android $ANDROID_BUILD_DEFINES
 
@@ -168,15 +218,49 @@ jobs:
         if: matrix.target == 'windows'
         run: |
           set -euo pipefail
+          set -f
           haxelib run lime build windows -release -v $BUILD_DEFINES
-        timeout-minutes: 180
 
       - name: Build game (Android universal APK)
         if: matrix.target == 'android'
         run: |
           set -euo pipefail
+          set -f
           haxelib run lime build android -release -v $ANDROID_BUILD_DEFINES
-        timeout-minutes: 180
+
+      # FIX: el verificador anterior excluía `*-unsigned.apk`; un build release sin
+      # keystore genera justamente ese archivo y el paso fallaba con "0 APK".
+      # Ahora se acepta el firmado o, si solo hay unsigned, se alinea y firma con una
+      # keystore de debug para que el APK sea instalable.
+      - name: Collect Android APK
+        if: matrix.target == 'android'
+        run: |
+          set -euo pipefail
+
+          apk_root="export/release/android/bin/app/build/outputs/apk"
+          mkdir -p dist
+
+          mapfile -t signed < <(find "$apk_root" -type f -name '*.apk' ! -name '*-unsigned.apk' | sort)
+          mapfile -t unsigned < <(find "$apk_root" -type f -name '*-unsigned.apk' | sort)
+
+          if [ "${#signed[@]}" -eq 1 ]; then
+            cp "${signed[0]}" dist/app-universal.apk
+          elif [ "${#signed[@]}" -eq 0 ] && [ "${#unsigned[@]}" -eq 1 ]; then
+            echo "Solo hay APK sin firmar; firmando con keystore de debug..."
+            bt="$ANDROID_HOME/build-tools/35.0.0"
+            keytool -genkeypair -keystore "$RUNNER_TEMP/debug.keystore" \
+              -storepass android -keypass android -alias androiddebugkey \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            "$bt/zipalign" -f -p 4 "${unsigned[0]}" "$RUNNER_TEMP/aligned.apk"
+            "$bt/apksigner" sign --ks "$RUNNER_TEMP/debug.keystore" \
+              --ks-pass pass:android --key-pass pass:android \
+              --out dist/app-universal.apk "$RUNNER_TEMP/aligned.apk"
+          else
+            echo "Se esperaba exactamente 1 APK. Firmados: ${#signed[@]}, sin firmar: ${#unsigned[@]}"
+            find "$apk_root" -type f -name '*.apk' || true
+            exit 1
+          fi
 
       - name: Verify Android universal APK
         if: matrix.target == 'android'
@@ -185,35 +269,36 @@ jobs:
 
           jni_dir="export/release/android/bin/app/src/main/jniLibs"
           for abi in arm64-v8a armeabi-v7a; do
-            if [ -z "$(find "$jni_dir/$abi" -maxdepth 1 -type f -name '*.so' -print -quit)" ]; then
+            if [ -z "$(find "$jni_dir/$abi" -maxdepth 1 -type f -name '*.so' -print -quit 2>/dev/null)" ]; then
               echo "Faltan librerías nativas para $abi"
               exit 1
             fi
           done
 
-          mapfile -t apks < <(find export/release/android/bin/app/build/outputs/apk -type f -name '*.apk' ! -name '*-unsigned.apk' | sort)
-          if [ "${#apks[@]}" -ne 1 ]; then
-            echo "Se esperaba 1 APK, se encontraron ${#apks[@]}:"
-            printf '%s\n' "${apks[@]}"
-            exit 1
-          fi
-
-          apk_contents="$(unzip -l "${apks[0]}")"
+          apk="dist/app-universal.apk"
+          unzip -l "$apk" > "$RUNNER_TEMP/apk_contents.txt"
           for abi in arm64-v8a armeabi-v7a; do
-            case "$apk_contents" in
-              *"lib/$abi/libApplicationMain.so"*) ;;
-              *)
-                echo "${apks[0]} no contiene lib/$abi/libApplicationMain.so"
-                exit 1
-                ;;
-            esac
+            if ! grep -q "lib/$abi/libApplicationMain.so" "$RUNNER_TEMP/apk_contents.txt"; then
+              echo "$apk no contiene lib/$abi/libApplicationMain.so"
+              exit 1
+            fi
           done
 
-          echo "APK universal verificado: ${apks[0]}"
+          echo "APK universal verificado: $apk"
 
-      - name: Upload build artifact
+      # FIX: antes se subía todo el proyecto Gradle de Android (enorme); ahora solo el APK.
+      - name: Upload build artifact (Windows)
+        if: matrix.target == 'windows'
         uses: actions/upload-artifact@v4
         with:
-          name: build-${{ matrix.target }}
-          path: export/release/${{ matrix.target }}/bin/
-          if-no-files-found: warn
+          name: build-windows
+          path: export/release/windows/bin/
+          if-no-files-found: error
+
+      - name: Upload build artifact (Android)
+        if: matrix.target == 'android'
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-android
+          path: dist/app-universal.apk
+          if-no-files-found: error
