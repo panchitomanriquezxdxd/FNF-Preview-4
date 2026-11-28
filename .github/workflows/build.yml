@@ -216,6 +216,7 @@ jobs:
             libxinerama-dev libxcursor-dev libxss-dev libxdamage-dev \
             libxfixes-dev libxrender-dev libxtst-dev libxcomposite-dev \
             libx11-xcb-dev libudev-dev libdbus-1-dev \
+            libpipewire-0.3-dev libspa-0.2-dev libibus-1.0-dev \
             libwayland-bin libwayland-dev wayland-protocols \
             libxkbcommon-dev libgbm-dev libdrm-dev
           timeout 150m haxelib run lime rebuild linux -64
