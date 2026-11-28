@@ -138,6 +138,16 @@ jobs:
           haxelib --global list
           haxelib list
 
+      # FIX: el shaderc vendored de BGFX usa std::memcpy/string/vector sin incluirlos.
+      # GCC 14 lo rechaza al compilar las herramientas host de Lime.
+      - name: Patch Lime BGFX shaderc header
+        run: |
+          set -euo pipefail
+          header="$HAXELIB_DIR/lime/git/project/lib/custom/bgfx/shaderc/shaderc.h"
+          test -f "$header"
+          grep -q '#include <cstring>' "$header" || sed -i '1i #include <cstring>\n#include <string>\n#include <vector>' "$header"
+          head -n 4 "$header"
+
       - name: Setup HXCPP dev commit
         run: |
           set -euo pipefail
