@@ -84,29 +84,30 @@ jobs:
 
           # actions/checkout no crea los directorios vacíos que hay en el repo.
           clone_pinned() {
-            local dir="$1" url="$2"
+            local dir="$1" url="$2" branch="$3"
             if [ -d "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null || true)" ]; then
               return 0
             fi
-            echo "Clonando $url..."
+            echo "Clonando $url ($branch)..."
             rm -rf "$dir"
-            git clone "$url" "$dir"
+            git clone --depth 1 --branch "$branch" "$url" "$dir"
 
-            # FIX: usar el commit fijado por el submódulo (gitlink) en vez de la rama por defecto.
+            # FIX: usar el commit fijado por el submódulo (gitlink) si existe.
             local sha
             sha="$(git ls-tree HEAD "$dir" | awk '$1=="160000"{print $3}')"
             if [ -n "$sha" ]; then
               echo "Fijando $dir en $sha"
+              git -C "$dir" fetch --depth 1 origin "$sha"
               git -C "$dir" checkout --quiet "$sha"
-            else
-              echo "::warning::No hay commit fijado para $dir; se usa la rama por defecto."
             fi
           }
 
-          clone_pinned assets https://github.com/FunkinCrew/funkin.assets.git
-          clone_pinned art https://github.com/FunkinCrew/funkin.art.git
+          # FIX: `main` ya no tiene `ui/fonts`; esta rama es la que usa este fork bgfx.
+          clone_pinned assets https://github.com/FunkinCrew/funkin.assets.git bgfx/public-playtest
+          clone_pinned art https://github.com/FunkinCrew/funkin.art.git preview/public-playtest
 
           test -d assets
+          test -d assets/ui/fonts
           test -d art
           test -f art/readme.txt
 
@@ -212,10 +213,10 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             g++ make pkg-config libgl1-mesa-dev libglu1-mesa-dev libasound2-dev \
             libpulse-dev libx11-dev libxext-dev libxi-dev libxrandr-dev \
-            libxinerama-dev libudev-dev libdbus-1-dev \
+            libxinerama-dev libxcursor-dev libudev-dev libdbus-1-dev \
             libwayland-bin libwayland-dev wayland-protocols \
             libxkbcommon-dev libgbm-dev libdrm-dev
-          haxelib run lime rebuild linux -64
+          timeout 150m haxelib run lime rebuild linux -64
           find "$HAXELIB_DIR/lime/git/ndll" -name 'lime.ndll' -print | grep -q .
 
       - name: Configure Lime for Android
